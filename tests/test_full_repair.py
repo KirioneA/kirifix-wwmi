@@ -93,7 +93,7 @@ class FullRepairTests(unittest.TestCase):
     def test_corrupt_cli_refused_before_execution(self):
         runtime = self.base / '.runtime'
         runtime.mkdir()
-        (runtime / 'wuwa-mod-cli-3.7.0.exe').write_bytes(b'bad executable')
+        (runtime / f'wuwa-mod-cli-{h.MOONHOLDER_VERSION}.exe').write_bytes(b'bad executable')
         with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
             h.moonholder_cli(runtime)
 

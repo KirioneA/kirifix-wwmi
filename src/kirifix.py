@@ -22,9 +22,10 @@ import urllib.request
 import urllib.error
 import uuid
 
-VERSION = '0.4.0'
-MOONHOLDER_URL = 'https://github.com/Moonholder/Wuwa_Mod_Fixer/releases/download/v3.7.0/wuwa-mod-cli_v3.7.0.exe'
-MOONHOLDER_SHA256 = '737c71507a8bc43a0794cace0aba07bccee6967de95cfb29291c9700cc85a370'
+VERSION = '0.4.1'
+MOONHOLDER_VERSION = '3.8.0'
+MOONHOLDER_URL = f'https://github.com/Moonholder/Wuwa_Mod_Fixer/releases/download/v{MOONHOLDER_VERSION}/wuwa-mod-cli_v{MOONHOLDER_VERSION}.exe'
+MOONHOLDER_SHA256 = '60ce6bf47e792c5c80f8de02b96d3e024fb35186f20041958f78f4ba49c4aece'
 DATABASE_URL = 'https://raw.githubusercontent.com/Moonholder/Wuwa_Mod_Fixer/main/config.json'
 HEX = re.compile(r'^[0-9a-fA-F]{8}$')
 DB_HASH = re.compile(r'^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16})$')
@@ -1034,12 +1035,12 @@ def main(argv=None, *, support: list[str] | None = None) -> int:
 
 def moonholder_cli(runtime: Path) -> Path:
     runtime.mkdir(parents=True, exist_ok=True)
-    executable = inside(runtime, 'wuwa-mod-cli-3.7.0.exe')
+    executable = inside(runtime, f'wuwa-mod-cli-{MOONHOLDER_VERSION}.exe')
     if executable.exists():
         if digest(executable.read_bytes()) != MOONHOLDER_SHA256:
             raise ValueError('Moonholder executable checksum mismatch; refusing execution')
         return executable
-    print('Downloading official Moonholder CLI 3.7.0...', flush=True)
+    print(f'Downloading official Moonholder CLI {MOONHOLDER_VERSION}...', flush=True)
     with urllib.request.urlopen(MOONHOLDER_URL, timeout=60) as response:
         raw = response.read(40_000_001)
     if len(raw) > 40_000_000 or digest(raw) != MOONHOLDER_SHA256:
@@ -1424,7 +1425,7 @@ def full_run(root: Path, database: Path, state: Path, reports: Path, force: bool
         with activity('4/4 Validating originals, saving backups and applying changes'):
             journal = commit_full(root, stage, originals, state)
         save_json(destination / 'full-report.json', {'tool': VERSION, 'root': str(root),
-                  'moonholder': '3.7.0', 'database_sha256': digest(raw),
+                  'moonholder': MOONHOLDER_VERSION, 'database_sha256': digest(raw),
                   'journal': str(journal) if journal else None, 'skipped_mods': skipped, 'events': events})
         if skipped:
             print(f"WARNING: {len(skipped)} incomplete mod(s) skipped; see {destination / 'skipped-mods.json'}", flush=True)

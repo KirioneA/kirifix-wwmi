@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 — Moonholder CLI 3.8.0
+
+- Run official Moonholder CLI 3.8.0, matching the minimum version required by the current repair database.
+- Recheck all enabled mods on the first run after upgrading.
+
 ## 0.4.0 — Direct Python launcher
 
 - Launch the readable `kirifix.py` directly with the bundled portable Python runtime.
