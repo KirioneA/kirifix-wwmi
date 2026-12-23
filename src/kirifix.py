@@ -22,11 +22,13 @@ import urllib.request
 import urllib.error
 import uuid
 
-VERSION = '0.4.2'
+VERSION = '0.4.3'
 MOONHOLDER_VERSION = '4.0.0'
 MOONHOLDER_URL = f'https://github.com/Moonholder/Wuwa_Mod_Fixer/releases/download/v{MOONHOLDER_VERSION}/wuwa-mod-cli_v{MOONHOLDER_VERSION}.exe'
 MOONHOLDER_SHA256 = '89b7bdba9335cc146d8a075c0f8808dad0ea48db600b370db3b6bffe5e9daea7'
 DATABASE_URL = 'https://raw.githubusercontent.com/Moonholder/Wuwa_Mod_Fixer/main/config.json'
+RELEASE_NOTES_URL = 'https://raw.githubusercontent.com/KirioneA/kirifix-wwmi/main/CHANGELOG.md'
+DOWNLOAD_PAGE = 'https://gamebanana.com/tools/24934'
 HEX = re.compile(r'^[0-9a-fA-F]{8}$')
 DB_HASH = re.compile(r'^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16})$')
 SECTIONS = re.compile(r'^\[([^\]\r\n]+)\][ \t]*(?:;[^\r\n]*)?\r?\n.*?(?=^\[|\Z)', re.M | re.S)
@@ -896,6 +898,44 @@ def check_database(destination: Path, force: bool = False, now: float | None = N
         print(f'WARNING: Database check failed ({exc}); using validated local cache. Retry in 10 minutes.', flush=True)
 
 
+def version_key(value: str) -> tuple:
+    return tuple(int(part) for part in value.split('.'))
+
+
+def newer_version(state: Path, now: float | None = None) -> str | None:
+    now = time.time() if now is None else now
+    latest, next_check = None, 0
+    try:
+        saved = json.loads(state.read_bytes())
+        if isinstance(saved.get('latest'), str) and re.fullmatch(r'\d{1,4}(?:\.\d{1,4}){2}', saved['latest']):
+            latest = saved['latest']
+        if isinstance(saved.get('next_check'), (int, float)):
+            next_check = saved['next_check']
+    except (OSError, ValueError, AttributeError):
+        pass
+    if now >= next_check:
+        delay = 3600
+        try:
+            request = urllib.request.Request(RELEASE_NOTES_URL, headers={'User-Agent': 'KiriFix-WWMI/' + VERSION})
+            with urllib.request.urlopen(request, timeout=3) as response:
+                if not response.url.startswith('https://raw.githubusercontent.com/KirioneA/kirifix-wwmi/'):
+                    raise ValueError('Unexpected redirect')
+                text = response.read(4096).decode('utf-8', 'replace')
+            found = re.search(r'^## (\d{1,4}(?:\.\d{1,4}){2})\b', text, re.M)
+            if found:
+                latest, delay = found.group(1), 86400
+        except Exception:
+            pass
+        try:
+            state.parent.mkdir(parents=True, exist_ok=True)
+            save_json(state, {'latest': latest, 'next_check': now + delay})
+        except OSError:
+            pass
+    if latest and version_key(latest) > version_key(VERSION):
+        return latest
+    return None
+
+
 def report(plans: list[Plan], root: Path, db_bytes: bytes, db: dict, destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=False)
     results, diffs = [], []
@@ -1349,11 +1389,95 @@ def global_rules(db: dict) -> str:
     return rules_digest(common)
 
 
+def rabbit_sections(text: str) -> dict:
+    sections, name = {}, None
+    for line in text.splitlines():
+        header = re.match(r'[ \t]*\[([^\]]+)\]', line)
+        if header:
+            name = header.group(1).strip().lower()
+            sections.setdefault(name, [set(), False])
+        elif name is not None:
+            slot = re.match(r'[ \t]*Resource\\RabbitFX\\(\w+)[ \t]*=', line, re.I)
+            if slot:
+                sections[name][0].add(slot.group(1).lower())
+            elif re.match(r'[ \t]*run[ \t]*=[ \t]*CommandList\\RabbitFX\\SetTextures', line, re.I):
+                sections[name][1] = True
+    return sections
+
+
+def partial_dhash(before: str, after: str) -> bool:
+    old = rabbit_sections(before)
+    return any(runs and name in old and old[name][0] - slots
+               for name, (slots, runs) in rabbit_sections(after).items())
+
+
+def mod_group(relative: str, single_root: bool) -> str:
+    return '.' if single_root else relative.split('/', 1)[0]
+
+
+def restore_partial_dhash(root: Path, state: Path) -> list[str]:
+    restored = []
+    if not state.is_dir():
+        return restored
+    for journal in sorted(state.glob('*/journal.json'), reverse=True):
+        try:
+            data = json.loads(journal.read_text(encoding='utf-8'))
+            if data.get('format') != 2 or data.get('tool') != '0.4.2' or Path(data['root']).resolve() != root.resolve():
+                continue
+            entries = data['entries']
+            single_root = any('/' not in e['path'] for e in entries if e['path'].lower().endswith('.ini'))
+            groups = {}
+            for entry in entries:
+                groups.setdefault(mod_group(entry['path'], single_root), []).append(entry)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+        for name, items in groups.items():
+            pending, partial = [], False
+            try:
+                for entry in items:
+                    target = inside(root, entry['path'])
+                    if not target.is_file():
+                        pending = None
+                        break
+                    current = target.read_bytes()
+                    before = None if entry['before'] is None else inside(journal.parent, entry['backup']).read_bytes()
+                    if digest(current) != entry['after'] or (before is not None and digest(before) != entry['before']):
+                        pending = None
+                        break
+                    if before is not None and entry['path'].lower().endswith('.ini') \
+                            and partial_dhash(decode(before)[0], decode(current)[0]):
+                        partial = True
+                    pending.append((target, before))
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if not pending or not partial:
+                continue
+            print(f'RESTORING: {name} - undoing incomplete dHash conversion from 0.4.2', flush=True)
+            for target, before in pending:
+                if before is None:
+                    target.unlink()
+                    continue
+                atomic_write(target, before)
+                if target.read_bytes() != before:
+                    raise ValueError(f'Restore verification failed: {target}')
+            restored.append(name)
+    return restored
+
+
+def moonholder_succeeded(returncode: int, events: list) -> bool:
+    finishes = [e for e in events if isinstance(e, dict) and e.get('event') == 'finish']
+    return bool(not returncode and finishes and finishes[-1].get('success')
+                and not finishes[-1].get('summary', {}).get('failure_count', 0))
+
+
 def full_run(root: Path, database: Path, state: Path, reports: Path, force: bool = False,
              *, support: list[str] | None = None) -> None:
     started = time.monotonic()
     raw = database.read_bytes()
     db = json.loads(raw)
+    restored = restore_partial_dhash(root, state)
+    if restored:
+        emit_support(support, 'restored-partial-dhash', len(restored))
     with activity('Checking mod file lists, sizes and modification times'):
         inventory, rabbits = fast_inventory(root)
         rules = mod_rule_signatures(root, db, inventory)
@@ -1415,10 +1539,42 @@ def full_run(root: Path, database: Path, state: Path, reports: Path, force: bool
             returncode, events = run_moonholder(
                 [str(executable), '--path', str(stage), '--config', str(config), '--format', 'json'],
                 temporary, destination)
-        finishes = [e for e in events if isinstance(e, dict) and e.get('event') == 'finish']
-        if returncode or not finishes or not finishes[-1].get('success') or finishes[-1].get('summary', {}).get('failure_count', 0):
+        if not moonholder_succeeded(returncode, events):
             emit_support(support, 'moonholder-failed')
             raise ValueError(f'Moonholder repair failed; originals unchanged. Details: {destination}')
+        configs = [relative for relative in originals if relative.lower().endswith('.ini')]
+        single_root = any('/' not in relative for relative in configs)
+        partial = {mod_group(relative, single_root) for relative in configs
+                   if partial_dhash(decode(inside(root, relative).read_bytes())[0], decode(inside(stage, relative).read_bytes())[0])}
+        if partial:
+            print(f'DHASH: Incomplete conversion in {len(partial)} mod folder(s); keeping their texture bindings: '
+                  + ', '.join(sorted(partial)), flush=True)
+            emit_support(support, 'partial-dhash', len(partial))
+            fallback = Path(temporary) / 'no-dhash' / 'Mods'
+            fallback.mkdir(parents=True)
+            repeated = prepare_stage(root, fallback, None, selected=partial)
+            if repeated != {relative: checksum for relative, checksum in originals.items()
+                            if mod_group(relative, single_root) in partial}:
+                raise ValueError('Concurrent edit; no changes applied')
+            details = destination / 'no-dhash'
+            details.mkdir()
+            with activity('2/4 Moonholder repair without dHash conversion for the affected mods'):
+                returncode, extra = run_moonholder(
+                    [str(executable), '--path', str(fallback), '--config', str(config), '--format', 'json', '--no-dhash'],
+                    temporary, details)
+            if not moonholder_succeeded(returncode, extra):
+                emit_support(support, 'moonholder-failed')
+                raise ValueError(f'Moonholder repair failed; originals unchanged. Details: {details}')
+            events.extend(extra)
+            for path in list(stage.rglob('*')):
+                relative = path.relative_to(stage).as_posix()
+                if path.is_file() and relative not in originals and mod_group(relative, single_root) in partial:
+                    path.unlink()
+            for path in fallback.rglob('*'):
+                if path.is_file():
+                    target = inside(stage, path.relative_to(fallback).as_posix())
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_write(target, path.read_bytes())
         print('Moonholder stage verified. Running RabbitFX texture stage...', flush=True)
         emit_support(support, 'textures')
         with activity('3/4 Texture and shape key processing on temporary copies'):
@@ -1476,6 +1632,8 @@ SUPPORT_MESSAGES = {
     'moonholder': 'Running Moonholder model repairs.',
     'moonholder-failed': 'Moonholder reported a repair failure before changes were applied.',
     'textures': 'Checking texture bindings and shape keys.',
+    'partial-dhash': 'dHash conversion was incomplete for {} mod folder(s); their texture bindings were kept.',
+    'restored-partial-dhash': 'Restored {} mod folder(s) from backup after an incomplete dHash conversion by version 0.4.2.',
     'scanned': 'Scanned {} INI file(s), {} with proposed changes and {} warning(s).',
     'rover-eyes': 'Legacy female Rover eye fixes prepared: {}.',
     'applying': 'Validating backups and applying changes.',
@@ -1586,11 +1744,12 @@ def windows_launcher() -> int:
     support_path = logs / 'KiriFix-support.txt'
     support = [f'KiriFix WWMI {VERSION} | Support report']
     code = 2
+    latest = None
     try:
         with windows_launch_lock():
             assert_local(launcher)
             for path in (support_path, root / 'data/moonholder.json', root / 'data/moonholder.source.json',
-                         root / 'data/processed-mods.json', root / 'reports', root / 'backups', root / '.runtime'):
+                         root / 'data/processed-mods.json', root / 'data/update-check.json', root / 'reports', root / 'backups', root / '.runtime'):
                 assert_local(path)
             logs.mkdir(parents=True, exist_ok=True)
             started = datetime.now(timezone.utc)
@@ -1608,6 +1767,11 @@ def windows_launcher() -> int:
                         print(f'ERROR: {exc}', file=sys.stderr, flush=True)
                     result = {0: 'completed.', 3: 'no supported WWMI mods detected.'}
                     support += ['Result: ' + result.get(code, 'stopped with an error.'), f'Exit code: {code}']
+                    if (os.environ.get('KIRIFIX_MODE', '').strip().lower() or 'run') in ('run', 'force', 'update'):
+                        latest = newer_version(root / 'data/update-check.json')
+                    if latest:
+                        support.append(f'A newer KiriFix version is available: {latest}.')
+                        print(f'UPDATE: KiriFix WWMI {latest} is available, this is {VERSION}. Download: {DOWNLOAD_PAGE}', flush=True)
                     try:
                         atomic_write(support_path, ('\n'.join(support) + '\n').encode('utf-8'))
                         print(r'For support, share KiriFix-WWMI\logs\KiriFix-support.txt.', flush=True)
@@ -1616,7 +1780,7 @@ def windows_launcher() -> int:
                     print(f'Finished: {datetime.now(timezone.utc).isoformat()}; exit code: {code}', flush=True)
     except (OSError, ValueError) as exc:
         print(f'ERROR: {exc}', flush=True)
-    if code == 3 and sys.stdin.isatty():
+    if (code == 3 or latest) and sys.stdin.isatty():
         try:
             input('Press Enter to close')
         except EOFError:

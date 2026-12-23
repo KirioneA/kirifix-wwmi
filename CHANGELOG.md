@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.3 — Incomplete dHash conversion
+
+- Mods whose texture overrides Moonholder CLI converts to dHash filters only in part are repaired without the conversion and keep their RabbitFX texture bindings. Version 0.4.2 left such mods with wrong textures, for example a purple face.
+- Mods that 0.4.2 left in this state are restored from its backup on the first run and repaired again. Mods edited after that run are left as they are.
+- Check for a newer KiriFix version at most once per day and show a link to the download page. Nothing is downloaded or installed automatically.
+- Recheck all enabled mods on the first run after upgrading.
+
 ## 0.4.2 — Moonholder CLI 4.0.0
 
 - Run official Moonholder CLI 4.0.0, required by the repair database for game version 4.0.

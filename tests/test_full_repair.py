@@ -396,3 +396,143 @@ class FullRepairTests(unittest.TestCase):
         with patch.object(h.urllib.request, 'urlopen', return_value=Response()):
             h.check_database(database, now=100000)
         self.assertEqual(database.read_bytes(), raw)
+
+
+PARTIAL_BEFORE = ('[TextureOverrideComponent0]\nhash = 11111111\nResource\\RabbitFX\\Diffuse = ref ResourceA\n'
+                  'Resource\\RabbitFX\\Lightmap = ref ResourceB\nrun = CommandList\\RabbitFX\\SetTextures\n')
+PARTIAL_AFTER = ('[TextureOverrideComponent0]\nhash = 11111111\nps-t[FilterA] = ref ResourceA\n'
+                 'Resource\\RabbitFX\\Lightmap = ref ResourceB\nrun = CommandList\\RabbitFX\\SetTextures\n'
+                 '[FilterA]\nmatch_dhash = 1\n')
+FULL_AFTER = ('[TextureOverrideComponent0]\nhash = 11111111\nps-t[FilterA] = ref ResourceA\n'
+              'ps-t[FilterB] = ref ResourceB\n[FilterA]\nmatch_dhash = 1\n[FilterB]\nmatch_dhash = 2\n')
+
+
+class PartialDhashTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.root = self.base / 'Mods'
+        for name in ['A', 'B']:
+            (self.root / name).mkdir(parents=True)
+            (self.root / name / 'mod.ini').write_text(PARTIAL_BEFORE, newline='\n')
+
+    def test_detects_only_blocks_that_keep_rabbitfx_with_fewer_textures(self):
+        self.assertTrue(h.partial_dhash(PARTIAL_BEFORE, PARTIAL_AFTER))
+        self.assertFalse(h.partial_dhash(PARTIAL_BEFORE, FULL_AFTER))
+        self.assertFalse(h.partial_dhash(PARTIAL_BEFORE, PARTIAL_BEFORE))
+        self.assertFalse(h.partial_dhash(PARTIAL_AFTER, PARTIAL_AFTER))
+
+    def test_partially_converted_mod_is_repaired_again_without_dhash(self):
+        calls = []
+        def upstream(command, cwd, destination):
+            stage = Path(command[command.index('--path') + 1])
+            plain = '--no-dhash' in command
+            calls.append((plain, {p.parent.name for p in stage.rglob('mod.ini')}))
+            for path in stage.rglob('mod.ini'):
+                if plain:
+                    path.write_text(PARTIAL_BEFORE.replace('11111111', '22222222'), newline='\n')
+                    (path.parent / 'plain.png').write_bytes(b'plain')
+                else:
+                    path.write_text(PARTIAL_AFTER if path.parent.name == 'A' else FULL_AFTER, newline='\n')
+                    (path.parent / 'converted.png').write_bytes(b'converted')
+            return 0, [{'event': 'finish', 'success': True}]
+        db = self.base / 'data/moonholder.json'
+        db.parent.mkdir()
+        db.write_text(json.dumps({'characters': {'Test': {'main_hashes': [{'new': '11111111'}]}}}))
+        (self.base / '.runtime').mkdir()
+        support = []
+        with patch.object(h, 'moonholder_cli', return_value=self.base / 'cli.exe'), patch.object(h, 'run_moonholder', side_effect=upstream), \
+                contextlib.redirect_stdout(io.StringIO()):
+            h.full_run(self.root, db, self.base / 'backups', self.base / 'reports', support=support)
+        self.assertEqual(calls, [(False, {'A', 'B'}), (True, {'A'})])
+        self.assertEqual((self.root / 'A/mod.ini').read_text(), PARTIAL_BEFORE.replace('11111111', '22222222'))
+        self.assertEqual((self.root / 'B/mod.ini').read_text(), FULL_AFTER)
+        self.assertEqual(sorted(p.name for p in self.root.rglob('*.png')), ['converted.png', 'plain.png'])
+        self.assertTrue((self.root / 'A/plain.png').is_file() and (self.root / 'B/converted.png').is_file())
+        self.assertIn('dHash conversion was incomplete for 1 mod folder(s); their texture bindings were kept.', support)
+
+    def write_journal(self, tool='0.4.2'):
+        run = self.base / 'backups' / 'run'
+        run.mkdir(parents=True)
+        entries = []
+        for index, (name, after) in enumerate([('A/mod.ini', PARTIAL_AFTER), ('A/Blend.buf', 'new blend'), ('B/mod.ini', FULL_AFTER)]):
+            target = self.root / name
+            before = target.read_bytes() if target.exists() else b'old blend'
+            (run / f'{index:04d}.bak').write_bytes(before)
+            target.write_text(after, newline='\n')
+            entries.append({'path': name, 'backup': f'{index:04d}.bak', 'before': h.digest(before), 'after': h.digest(target.read_bytes())})
+        (run / 'journal.json').write_text(json.dumps({'format': 2, 'tool': tool, 'root': str(self.root), 'entries': entries}))
+
+    def test_mod_left_partial_by_042_is_restored_whole_from_its_backup(self):
+        self.write_journal()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(h.restore_partial_dhash(self.root, self.base / 'backups'), ['A'])
+        self.assertEqual((self.root / 'A/mod.ini').read_text(), PARTIAL_BEFORE)
+        self.assertEqual((self.root / 'A/Blend.buf').read_bytes(), b'old blend')
+        self.assertEqual((self.root / 'B/mod.ini').read_text(), FULL_AFTER)
+        self.assertEqual(h.restore_partial_dhash(self.root, self.base / 'backups'), [])
+
+    def test_later_edits_and_other_versions_are_left_alone(self):
+        self.write_journal()
+        (self.root / 'A/Blend.buf').write_bytes(b'edited by user')
+        self.assertEqual(h.restore_partial_dhash(self.root, self.base / 'backups'), [])
+        self.assertEqual((self.root / 'A/mod.ini').read_text(), PARTIAL_AFTER)
+
+    def test_journals_of_other_versions_are_ignored(self):
+        self.write_journal(tool='0.4.1')
+        self.assertEqual(h.restore_partial_dhash(self.root, self.base / 'backups'), [])
+        self.assertEqual((self.root / 'A/mod.ini').read_text(), PARTIAL_AFTER)
+
+
+class UpdateCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.state = Path(self.temp.name) / 'data' / 'update-check.json'
+
+    def response(self, body, url=None):
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+        result = Response(body)
+        result.url = url or h.RELEASE_NOTES_URL
+        return result
+
+    def test_newer_version_is_reported_and_cached_for_a_day(self):
+        with patch.object(h, 'VERSION', '0.4.3'), \
+                patch.object(h.urllib.request, 'urlopen', return_value=self.response(b'# Changelog\n\n## 0.4.4 - Fix\n\n## 0.4.3\n')) as urlopen:
+            self.assertEqual(h.newer_version(self.state, now=1000), '0.4.4')
+            self.assertEqual(h.newer_version(self.state, now=1000 + 86399), '0.4.4')
+            self.assertEqual(urlopen.call_count, 1)
+            h.newer_version(self.state, now=1000 + 86400)
+            self.assertEqual(urlopen.call_count, 2)
+
+    def test_same_or_older_version_is_not_reported(self):
+        for body in (b'## 0.4.3 - Current\n', b'## 0.4.2\n', b'## 0.4.10\n'):
+            with patch.object(h, 'VERSION', '0.4.10' if b'0.4.10' in body else '0.4.3'), \
+                    patch.object(h.urllib.request, 'urlopen', return_value=self.response(body)):
+                self.assertIsNone(h.newer_version(self.state, now=0))
+            self.state.unlink()
+
+    def test_version_numbers_compare_as_numbers(self):
+        with patch.object(h, 'VERSION', '0.4.9'), \
+                patch.object(h.urllib.request, 'urlopen', return_value=self.response(b'## 0.4.10\n')):
+            self.assertEqual(h.newer_version(self.state, now=0), '0.4.10')
+
+    def test_network_failure_redirect_and_bad_content_are_silent(self):
+        cases = [OSError('offline'), self.response(b'## 9.9.9\n', url='https://example.com/CHANGELOG.md'), self.response(b'<html>not a changelog</html>')]
+        for case in cases:
+            with patch.object(h.urllib.request, 'urlopen', side_effect=[case]) as urlopen:
+                self.assertIsNone(h.newer_version(self.state, now=0))
+                self.assertIsNone(h.newer_version(self.state, now=3599))
+                self.assertEqual(urlopen.call_count, 1)
+            self.state.unlink()
+
+    def test_corrupt_state_file_is_ignored(self):
+        self.state.parent.mkdir(parents=True)
+        self.state.write_text('{"latest": "9.9.9; rm", "next_check": "soon"}')
+        with patch.object(h.urllib.request, 'urlopen', side_effect=OSError('offline')):
+            self.assertIsNone(h.newer_version(self.state, now=0))

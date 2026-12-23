@@ -4,7 +4,7 @@ An experimental one-click Wuthering Waves mod repair helper combining the offici
 
 Created and maintained by **Kiri1**.
 
-Version: **0.4.2 — Experimental**. This project is independent of Moonholder and Caverabbit.
+Version: **0.4.3 — Experimental**. This project is independent of Moonholder and Caverabbit.
 
 ## Requirements
 
@@ -16,7 +16,7 @@ Version: **0.4.2 — Experimental**. This project is independent of Moonholder a
 ## Run
 
 Extract the archive's `KiriFix-WWMI` folder into the Mods folder you want to repair.
-Close the game and double-click `KiriFix-WWMI/KiriFix-WWMI.cmd`.
+Double-click `KiriFix-WWMI/KiriFix-WWMI.cmd`. If the game is running, press F10 afterwards to reload the mods.
 It checks the official database automatically at most once per day, using conditional
 HTTP requests when the server provides validators. It downloads the pinned official
 Moonholder CLI 4.0.0 on first use,
@@ -112,6 +112,8 @@ scan and repair counts, and neutral descriptions of common errors. KiriFix uses 
 messages in this file and excludes account and computer names, paths, mod names and raw tool output.
 Keep the console logs, detailed reports and backups for local troubleshooting.
 Network requests download the official database and the pinned official CLI executable. No mod data is uploaded.
+At most once per day KiriFix also reads its own changelog on GitHub to see whether a newer version exists.
+If one does, it prints a link to the download page and keeps the window open. It never downloads or installs the update itself.
 
 The CMD launcher runs the included `kirifix.py` with portable Python in isolated mode
 to prevent imports from the script directory and Python environment overrides. It rejects existing linked
