@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.2 — Moonholder CLI 4.0.0
+
+- Run official Moonholder CLI 4.0.0, required by the repair database for game version 4.0.
+- Accept the new database format. Versions 0.4.0 and 0.4.1 rejected it and kept using the old cached database, or stopped on a fresh install.
+- Texture overrides are converted to XXMI dHash filters, as Moonholder CLI 4.0.0 does by default. This repairs textures that changed in game version 4.0 and that hash replacement alone does not fix. Needs XXMI Libs 1.3.3 or newer: update XXMI Launcher before running.
+- Remove older Moonholder CLI files left in the KiriFix folder by previous versions.
+- Recheck all enabled mods on the first run after upgrading.
+
 ## 0.4.1 — Moonholder CLI 3.8.0
 
 - Run official Moonholder CLI 3.8.0, matching the minimum version required by the current repair database.

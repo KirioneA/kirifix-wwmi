@@ -192,6 +192,14 @@ class PlannerTests(unittest.TestCase):
         self.assertIn(b'hash = bbbbbbbb', p.after)
         self.assertNotIn(b'SetTextures', p.after)
 
+    def test_id_without_type_metadata_is_valid_and_not_injected(self):
+        db = copy.deepcopy(DB)
+        db['characters']['Hero']['textures']['bbbbbbbb']['meta'] = {'id': 3, 'slot': [8]}
+        h.validate_database(db)
+        p = h.plan_bytes(INI.encode(), db, True)
+        self.assertIn(b'hash = bbbbbbbb', p.after)
+        self.assertNotIn(b'SetTextures', p.after)
+
     def test_global_16_digit_rules_are_valid_but_not_applied(self):
         db = copy.deepcopy(DB)
         db['characters']['UID'] = {'textures': {'1234567890abcdef': {'replace': ['1111222233334444']}}}
@@ -238,6 +246,31 @@ class FileTests(unittest.TestCase):
         rabbit = self.root / 'RabbitFX'
         rabbit.mkdir()
         (rabbit / 'RabbitFX.ini').write_text('namespace = RabbitFX\n[CommandListSetTextures]\n')
+
+    def test_verified_cli_removes_only_older_cli_files(self):
+        runtime = self.root / 'KiriFix-WWMI'
+        runtime.mkdir()
+        current = runtime / f'wuwa-mod-cli-{h.MOONHOLDER_VERSION}.exe'
+        current.write_bytes(b'current cli')
+        (runtime / 'wuwa-mod-cli-3.7.0.exe').write_bytes(b'old')
+        (runtime / 'wuwa-mod-cli-3.8.0.exe').write_bytes(b'old')
+        (runtime / 'kirifix.py').write_bytes(b'keep')
+        (runtime / 'wuwa-mod-cli-notes.txt').write_bytes(b'keep')
+        (runtime / 'wuwa-mod-cli-folder.exe').mkdir()
+        with patch.object(h, 'MOONHOLDER_SHA256', h.digest(b'current cli')), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(h.moonholder_cli(runtime), current.resolve())
+        self.assertEqual(sorted(p.name for p in runtime.iterdir()),
+                         sorted(['kirifix.py', 'wuwa-mod-cli-folder.exe', 'wuwa-mod-cli-notes.txt', current.name]))
+        self.assertEqual(current.read_bytes(), b'current cli')
+
+    def test_wrong_cli_checksum_keeps_older_cli_files(self):
+        runtime = self.root / 'KiriFix-WWMI'
+        runtime.mkdir()
+        (runtime / f'wuwa-mod-cli-{h.MOONHOLDER_VERSION}.exe').write_bytes(b'tampered')
+        (runtime / 'wuwa-mod-cli-3.8.0.exe').write_bytes(b'old')
+        with self.assertRaises(ValueError):
+            h.moonholder_cli(runtime)
+        self.assertTrue((runtime / 'wuwa-mod-cli-3.8.0.exe').exists())
 
     def test_scan_is_readonly_apply_and_rollback_exact(self):
         plans = h.scan(self.root, DB)

@@ -4,12 +4,13 @@ An experimental one-click Wuthering Waves mod repair helper combining the offici
 
 Created and maintained by **Kiri1**.
 
-Version: **0.4.1 — Experimental**. This project is independent of Moonholder and Caverabbit.
+Version: **0.4.2 — Experimental**. This project is independent of Moonholder and Caverabbit.
 
 ## Requirements
 
 - Windows x64. The release includes a portable Python runtime.
-- WWMI and RabbitFX installed separately.
+- WWMI and RabbitFX installed separately. Update XXMI Launcher first: repaired mods use
+  dHash texture filters, which need XXMI Libs 1.3.3 or newer.
 - Internet access for the first database download.
 
 ## Run
@@ -18,7 +19,7 @@ Extract the archive's `KiriFix-WWMI` folder into the Mods folder you want to rep
 Close the game and double-click `KiriFix-WWMI/KiriFix-WWMI.cmd`.
 It checks the official database automatically at most once per day, using conditional
 HTTP requests when the server provides validators. It downloads the pinned official
-Moonholder CLI 3.8.0 on first use,
+Moonholder CLI 4.0.0 on first use,
 and verifies its SHA-256 before every execution. It copies enabled INIs and referenced
 resources to temporary disk storage, runs Moonholder first and RabbitFX processing second,
 then saves a combined recovery journal before applying verified changes.

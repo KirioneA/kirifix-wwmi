@@ -22,10 +22,10 @@ import urllib.request
 import urllib.error
 import uuid
 
-VERSION = '0.4.1'
-MOONHOLDER_VERSION = '3.8.0'
+VERSION = '0.4.2'
+MOONHOLDER_VERSION = '4.0.0'
 MOONHOLDER_URL = f'https://github.com/Moonholder/Wuwa_Mod_Fixer/releases/download/v{MOONHOLDER_VERSION}/wuwa-mod-cli_v{MOONHOLDER_VERSION}.exe'
-MOONHOLDER_SHA256 = '60ce6bf47e792c5c80f8de02b96d3e024fb35186f20041958f78f4ba49c4aece'
+MOONHOLDER_SHA256 = '89b7bdba9335cc146d8a075c0f8808dad0ea48db600b370db3b6bffe5e9daea7'
 DATABASE_URL = 'https://raw.githubusercontent.com/Moonholder/Wuwa_Mod_Fixer/main/config.json'
 HEX = re.compile(r'^[0-9a-fA-F]{8}$')
 DB_HASH = re.compile(r'^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16})$')
@@ -116,7 +116,7 @@ def validate_database(db: dict) -> None:
                 if not isinstance(old, str) or not DB_HASH.fullmatch(old):
                     raise ValueError(f'Invalid replacement: {name}')
             meta = node.get('meta')
-            if meta and ('id' in meta or 'type' in meta):
+            if meta and 'type' in meta:
                 ids = meta.get('id')
                 ids = ids if isinstance(ids, list) else [ids]
                 if not ids or any(type(i) is not int or i < 0 for i in ids) or meta.get('type') not in CHANNELS:
@@ -383,8 +383,6 @@ def hash_covers_slot_choices(choices, candidates, hash_overrides, textures, reso
     for channel, selector in choices.items():
         options = candidates.get(channel, [])
         if channel is None:
-            # Shared, auxiliary textures may have no channel metadata. Require
-            # the export's component list and the matching resource hash.
             if len(selector) != 1:
                 return False
             resource = selector[0][2]
@@ -956,7 +954,6 @@ def main(argv=None, *, support: list[str] | None = None) -> int:
             return 0
         emit_support(support, 'check-mods')
         root = args.mods.resolve(strict=True)
-        # os.walk ignores an inaccessible root by default.
         with os.scandir(root):
             pass
         if not has_wwmi_components(root):
@@ -1033,12 +1030,24 @@ def main(argv=None, *, support: list[str] | None = None) -> int:
         return 2
 
 
+def remove_old_moonholder_cli(runtime: Path, current: Path) -> None:
+    for old in runtime.glob('wuwa-mod-cli-*.exe'):
+        if old.name.lower() == current.name.lower() or old.is_symlink() or not old.is_file():
+            continue
+        try:
+            old.unlink()
+            print(f'Removed unused Moonholder CLI: {old.name}', flush=True)
+        except OSError:
+            pass
+
+
 def moonholder_cli(runtime: Path) -> Path:
     runtime.mkdir(parents=True, exist_ok=True)
     executable = inside(runtime, f'wuwa-mod-cli-{MOONHOLDER_VERSION}.exe')
     if executable.exists():
         if digest(executable.read_bytes()) != MOONHOLDER_SHA256:
             raise ValueError('Moonholder executable checksum mismatch; refusing execution')
+        remove_old_moonholder_cli(runtime, executable)
         return executable
     print(f'Downloading official Moonholder CLI {MOONHOLDER_VERSION}...', flush=True)
     with urllib.request.urlopen(MOONHOLDER_URL, timeout=60) as response:
@@ -1046,6 +1055,7 @@ def moonholder_cli(runtime: Path) -> Path:
     if len(raw) > 40_000_000 or digest(raw) != MOONHOLDER_SHA256:
         raise ValueError('Moonholder download checksum mismatch; refusing execution')
     atomic_write(executable, raw)
+    remove_old_moonholder_cli(runtime, executable)
     return executable
 
 
